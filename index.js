@@ -1,158 +1,157 @@
-require('dotenv').config();
+const { Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder, MessageFlags } = require('discord.js');
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const { Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder } = require('discord.js');
-const crypto = require('crypto');
-const http = require('http');
+require('dotenv').config();
 
 const app = express();
-app.use(express.json());
-app.use(express.static('public'));
+const PORT = process.env.PORT || 3000;
 
-// 상품권 데이터 저장 파일 경로
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+app.use(express.static(path.join(__dirname, 'public')));
+
 const DB_FILE = path.join(__dirname, 'vouchers.json');
 
-// 데이터 읽기 함수
-function readDB() {
-  if (!fs.existsSync(DB_FILE)) {
-    fs.writeFileSync(DB_FILE, JSON.stringify([]));
-  }
-  const data = fs.readFileSync(DB_FILE, 'utf8');
-  try {
-    return JSON.parse(data);
-  } catch (e) {
-    return [];
-  }
+// DB 불러오기 함수
+function loadVouchers() {
+    if (!fs.existsSync(DB_FILE)) return {};
+    try {
+        return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    } catch (e) {
+        return {};
+    }
 }
 
-// 데이터 저장 함수
-function writeDB(data) {
-  fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
+// DB 저장하기 함수
+function saveVouchers(data) {
+    fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), 'utf8');
 }
 
-// 랜덤 상품권 코드 생성
-function generateCode() {
-  const part1 = crypto.randomBytes(2).toString('hex').toUpperCase();
-  const part2 = crypto.randomBytes(2).toString('hex').toUpperCase();
-  return `GIFT-${part1}-${part2}`;
-}
-
-// 웹 관리자 API: 상품권 발급
-app.post('/api/issue', (req, res) => {
-  const { adminKey, amount } = req.body;
-  if (adminKey !== process.env.ADMIN_PASSWORD) {
-    return res.status(403).json({ error: '관리자 비밀번호가 틀렸습니다.' });
-  }
-
-  const vouchers = readDB();
-  const code = generateCode();
-  const newVoucher = {
-    code,
-    amount: Number(amount),
-    isUsed: false,
-    usedBy: null,
-    createdAt: Date.now()
-  };
-
-  vouchers.push(newVoucher);
-  writeDB(vouchers);
-
-  res.json({ success: true, voucher: newVoucher });
+// 웹 관리자 로그인 API
+app.post('/api/login', (req, res) => {
+    const { password } = req.body;
+    if (password === process.env.ADMIN_PASSWORD) {
+        res.json({ success: true });
+    } else {
+        res.status(401).json({ success: false, message: '비밀번호가 틀렸습니다.' });
+    }
 });
 
-// 웹 관리자 API: 상품권 목록 조회
+// 상품권 목록 조회 API
 app.get('/api/vouchers', (req, res) => {
-  const { adminKey } = req.query;
-  if (adminKey !== process.env.ADMIN_PASSWORD) {
-    return res.status(403).json({ error: '권한이 없습니다.' });
-  }
-  const vouchers = readDB();
-  vouchers.sort((a, b) => b.createdAt - a.createdAt);
-  res.json(vouchers);
+    const vouchers = loadVouchers();
+    res.json(vouchers);
+});
+
+// 웹에서 직접 상품권 생성 API
+app.post('/api/create', (req, res) => {
+    const { code, amount } = req.body;
+    if (!code || !amount) {
+        return res.status(400).json({ success: false, message: '코드가 입력되지 않았습니다.' });
+    }
+
+    const vouchers = loadVouchers();
+    if (vouchers[code]) {
+        return res.status(400).json({ success: false, message: '이미 존재하는 코드입니다.' });
+    }
+
+    vouchers[code] = {
+        amount: Number(amount),
+        used: false,
+        usedBy: null,
+        usedAt: null
+    };
+    saveVouchers(vouchers);
+    res.json({ success: true });
 });
 
 // 디스코드 봇 설정
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+const client = new Client({
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages]
+});
 
 const commands = [
-  new SlashCommandBuilder()
-    .setName('발급')
-    .setDescription('[관리자 전용] 새로운 상품권을 발급합니다.')
-    .addIntegerOption(opt => opt.setName('금액').setDescription('상품권 금액').setRequired(true)),
-  new SlashCommandBuilder()
-    .setName('사용')
-    .setDescription('상품권 코드를 입력하여 사용합니다.')
-    .addStringOption(opt => opt.setName('코드').setDescription('상품권 코드 입력').setRequired(true))
-].map(cmd => cmd.toJSON());
+    new SlashCommandBuilder()
+        .setName('발급')
+        .setDescription('새로운 상품권을 발급합니다. (관리자 전용)')
+        .addStringOption(option =>
+            option.setName('코드').setDescription('상품권 코드').setRequired(true))
+        .addIntegerOption(option =>
+            option.setName('금액').setDescription('상품권 금액').setRequired(true)),
+    new SlashCommandBuilder()
+        .setName('사용')
+        .setDescription('상품권 코드를 사용합니다.')
+        .addStringOption(option =>
+            option.setName('코드').setDescription('사용할 상품권 코드').setRequired(true))
+].map(command => command.toJSON());
 
-client.once('ready', async () => {
-  console.log(`디스코드 봇 로그인 완료: ${client.user.tag}`);
-  const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
-  await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
+client.once('clientReady', async () => {
+    console.log(`디스코드 봇 로그인 완료: ${client.user.tag}`);
+
+    const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
+    try {
+        await rest.put(
+            Routes.applicationCommands(client.user.id),
+            { body: commands },
+        );
+        console.log('슬래시 명령어 등록 완료!');
+    } catch (error) {
+        console.error('명령어 등록 에러:', error);
+    }
 });
 
 client.on('interactionCreate', async interaction => {
-  if (!interaction.isChatInputCommand()) return;
+    if (!interaction.isChatInputCommand()) return;
 
-  // 디스코드 명령어: /발급
-  if (interaction.commandName === '발급') {
-    if (interaction.user.id !== process.env.ADMIN_DISCORD_ID) {
-      return interaction.reply({ content: '관리자만 사용할 수 있는 명령어입니다.', ephemeral: true });
-    }
-    const amount = interaction.options.getInteger('금액');
-    const vouchers = readDB();
-    const code = generateCode();
-    
-    const newVoucher = {
-      code,
-      amount,
-      isUsed: false,
-      usedBy: null,
-      createdAt: Date.now()
-    };
+    const { commandName } = interaction;
 
-    vouchers.push(newVoucher);
-    writeDB(vouchers);
+    if (commandName === '발급') {
+        if (interaction.user.id !== process.env.ADMIN_DISCORD_ID) {
+            return interaction.reply({ content: '❌ 관리자만 사용할 수 있는 명령어입니다.', flags: [MessageFlags.Ephemeral] });
+        }
 
-    return interaction.reply({ content: `✅ **상품권 발급 완료**\n코드: \`${code}\`\n금액: ${amount.toLocaleString()}원`, ephemeral: true });
-  }
+        const code = interaction.options.getString('코드');
+        const amount = interaction.options.getInteger('금액');
 
-  // 디스코드 명령어: /사용
-  if (interaction.commandName === '사용') {
-    const code = interaction.options.getString('코드').trim().toUpperCase();
-    const vouchers = readDB();
-    const voucher = vouchers.find(v => v.code === code);
+        const vouchers = loadVouchers();
+        if (vouchers[code]) {
+            return interaction.reply({ content: `❌ 이미 존재하는 코드입니다: \`${code}\``, flags: [MessageFlags.Ephemeral] });
+        }
 
-    if (!voucher) {
-      return interaction.reply({ content: '❌ 존재하지 않는 상품권 코드입니다.', ephemeral: true });
-    }
-    if (voucher.isUsed) {
-      return interaction.reply({ content: `⚠️ 이미 사용된 상품권입니다. (사용자: ${voucher.usedBy})`, ephemeral: true });
+        vouchers[code] = {
+            amount: amount,
+            used: false,
+            usedBy: null,
+            usedAt: null
+        };
+        saveVouchers(vouchers);
+
+        await interaction.reply({ content: `✅ **상품권 발급 성공!**\n- 코드: \`${code}\`\n- 금액: \`${amount.toLocaleString()}원\``, flags: [MessageFlags.Ephemeral] });
     }
 
-    voucher.isUsed = true;
-    voucher.usedBy = `${interaction.user.tag} (${interaction.user.id})`;
-    writeDB(vouchers);
+    if (commandName === '사용') {
+        const code = interaction.options.getString('코드');
+        const vouchers = loadVouchers();
 
-    return interaction.reply({ content: `🎉 **상품권 사용 완료!**\n코드: \`${code}\`\n금액: **${voucher.amount.toLocaleString()}원**이 정상 처리되었습니다.` });
-  }
+        if (!vouchers[code]) {
+            return interaction.reply({ content: '❌ 존재하지 않거나 잘못된 상품권 코드입니다.', flags: [MessageFlags.Ephemeral] });
+        }
+
+        if (vouchers[code].used) {
+            return interaction.reply({ content: `❌ 이미 사용된 상품권입니다. (사용자: <@${vouchers[code].usedBy}>)`, flags: [MessageFlags.Ephemeral] });
+        }
+
+        vouchers[code].used = true;
+        vouchers[code].usedBy = interaction.user.id;
+        vouchers[code].usedAt = new Date().toISOString();
+        saveVouchers(vouchers);
+
+        await interaction.reply({ content: `🎉 **상품권 사용 완료!**\n- 금액: \`${vouchers[code].amount.toLocaleString()}원\`이 정상적으로 처리되었습니다.`, flags: [MessageFlags.Ephemeral] });
+    }
 });
 
-client.login(process.env.DISCORD_TOKEN);
-
-// 웹 서버 실행
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`웹 서버 실행 중: 포트 ${PORT}`));
-
-// 14분마다 자기 자신 핑 (무료 서버 수면 방지)
-setInterval(() => {
-  const renderUrl = process.env.RENDER_EXTERNAL_URL; 
-  if (renderUrl) {
-    http.get(renderUrl, (res) => {
-      console.log(`Keep-alive ping status: ${res.statusCode}`);
-    }).on('error', (err) => {
-      console.error(`Keep-alive error: ${err.message}`);
-    });
-  }
-}, 14 * 60 * 1000);
+// 웹 서버 구동 (Railway 포트 자동 연동)
+app.listen(PORT, () => {
+    console.log(`웹 서버 실행 중: 포트 ${PORT}`);
+});
