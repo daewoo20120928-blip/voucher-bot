@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>상품권 관리자 페이지</title>
+  <style>
+    body { font-family: sans-serif; max-width: 600px; margin: 40px auto; padding: 20px; background: #f9f9f9; }
+    .card { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin-bottom: 20px; }
+    input, button { padding: 10px; margin: 5px 0; width: 100%; box-sizing: border-box; }
+    button { background: #5865F2; color: white; border: none; cursor: pointer; font-weight: bold; border-radius: 4px; }
+    button:hover { background: #4752c4; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { border: 1px solid #ddd; padding: 8px; text-align: center; font-size: 14px; }
+    th { background: #eee; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>🎟️ 상품권 관리자 패널</h2>
+    <input type="password" id="adminKey" placeholder="관리자 비밀번호 입력">
+    <input type="number" id="amount" placeholder="발급할 금액 (예: 10000)">
+    <button onclick="issueVoucher()">상품권 발급하기</button>
+    <button onclick="loadVouchers()" style="background:#4f545c;">발급 내역 새로고침</button>
+  </div>
+
+  <div class="card">
+    <h3>발급 현황</h3>
+    <table>
+      <thead>
+        <tr><th>코드</th><th>금액</th><th>상태</th><th>사용자</th></tr>
+      </thead>
+      <tbody id="list"></tbody>
+    </table>
+  </div>
+
+  <script>
+    async function issueVoucher() {
+      const adminKey = document.getElementById('adminKey').value;
+      const amount = Number(document.getElementById('amount').value);
+      const res = await fetch('/api/issue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ adminKey, amount })
+      });
+      const data = await res.json();
+      if (data.success) {
+        alert('발급 완료: ' + data.voucher.code);
+        loadVouchers();
+      } else {
+        alert(data.error);
+      }
+    }
+
+    async function loadVouchers() {
+      const adminKey = document.getElementById('adminKey').value;
+      const res = await fetch(`/api/vouchers?adminKey=${encodeURIComponent(adminKey)}`);
+      const list = await res.json();
+      if (list.error) return alert(list.error);
+
+      const tbody = document.getElementById('list');
+      tbody.innerHTML = list.map(v => `
+        <tr>
+          <td><b>${v.code}</b></td>
+          <td>${v.amount.toLocaleString()}원</td>
+          <td>${v.isUsed ? '❌ 사용됨' : '✅ 사용가능'}</td>
+          <td>${v.usedBy || '-'}</td>
+        </tr>
+      `).join('');
+    }
+  </script>
+</body>
+</html>
